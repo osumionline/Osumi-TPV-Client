@@ -128,6 +128,7 @@ import type VentasTicketsRepository from '@backend/contracts/ventas/ventas-ticke
 import DefaultLegacyImportReviewDecisionValidator from '@backend/domain/legacy-import/default-legacy-import-review-decision.validator';
 import type ApplicationComposition from '@bootstrap/application-composition.interface';
 import { TiendaOnlineEjecucionService } from '@bootstrap/tienda-online-ejecucion.service';
+import { TiendaOnlineSchedulerService } from '@bootstrap/tienda-online-scheduler.service';
 import FileOtpvV3RequiredContentValidator from '@infrastructure/backup/file-otpv-v3-required-content.validator';
 import FileOtpvV3RestoreStagingPreparer from '@infrastructure/backup/file-otpv-v3-restore-staging.preparer';
 import FileOtpvV3RestoreWorkspace from '@infrastructure/backup/file-otpv-v3-restore-workspace';
@@ -441,6 +442,20 @@ export default function createApplicationComposition(
     dataSourceFactory,
   );
 
+  /*
+   * Conexión independiente para las operaciones online.
+   *
+   * Utiliza el mismo fichero SQLite, pero no comparte
+   * el contexto transaccional del TPV presencial.
+   *
+   * Ante contención de escritura preferimos que la
+   * importación falle y se recupere posteriormente.
+   */
+  const tiendaOnlineDatabase: TypeOrmApplicationDatabase = new TypeOrmApplicationDatabase(
+    applicationPaths.databaseFile,
+    new TypeOrmDataSourceFactory(50),
+  );
+
   const databaseSchemaService: DatabaseSchemaService = new DatabaseSchemaService(
     completeDatabaseSchema,
     completeDatabaseSchemaTables,
@@ -731,8 +746,9 @@ export default function createApplicationComposition(
     cajaInformePrintWindow,
   );
 
-  const ventasArticulosRepository: VentasArticulosRepository & TiendaOnlineArticulosRepository =
-    new TypeOrmVentasArticulosRepository(operationalDatabase);
+  const ventasArticulosRepository: VentasArticulosRepository = new TypeOrmVentasArticulosRepository(
+    operationalDatabase,
+  );
 
   const ventasArticulosService: VentasArticulosService = new VentasArticulosService(
     ventasArticulosRepository,
@@ -819,21 +835,56 @@ export default function createApplicationComposition(
   /*
    * Sincronización con tiendas online.
    *
-   * El ejecutor construye los servicios dependientes
-   * de la configuración al solicitar cada pasada.
-   *
-   * Todavía no se programa ninguna ejecución automática.
+   * Los repositorios online utilizan una conexión
+   * independiente al mismo fichero SQLite.
    */
+  const tiendaOnlineArticulosRepository: TiendaOnlineArticulosRepository =
+    new TypeOrmVentasArticulosRepository(tiendaOnlineDatabase);
+
+  const tiendaOnlineTiposPagoRepository: TipoPagoRepository = new TypeOrmTipoPagoRepository(
+    tiendaOnlineDatabase,
+  );
+
+  const tiendaOnlineVentasRepository: VentasPersistenciaRepository =
+    new TypeOrmVentasPersistenciaRepository(tiendaOnlineDatabase);
+
+  const tiendaOnlineTicketsRepository: VentasTicketsRepository = new TypeOrmVentasTicketsRepository(
+    tiendaOnlineDatabase,
+  );
+
+  const tiendaOnlineTicketsService: VentasTicketsService = new VentasTicketsService(
+    tiendaOnlineTicketsRepository,
+    ventaTicketPdfStorage,
+  );
+
+  const tiendaOnlineFiscalRepository: VentasTicketBaiRepository =
+    new TypeOrmVentasTicketBaiRepository(tiendaOnlineDatabase);
+
+  const tiendaOnlineFiscalService: VentasTicketBaiService = new VentasTicketBaiService(
+    configurationService,
+    operationalSecretStorage,
+    tiendaOnlineTicketsService,
+    ventaTicketBaiMapper,
+    tiendaOnlineFiscalRepository,
+    ticketBaiClient,
+    applicationLogger,
+  );
+
   const tiendaOnlineEjecucionService = new TiendaOnlineEjecucionService({
     applicationStateReader: applicationStateService,
     appDataRepository,
     secretStorage: operationalSecretStorage,
-    articulosRepository: ventasArticulosRepository,
-    tiposPagoRepository: tipoPagoRepository,
-    ventasRepository: ventasPersistenciaRepository,
-    fiscalRepository: ventasTicketBaiRepository,
-    fiscalService: ventasTicketBaiService,
+    articulosRepository: tiendaOnlineArticulosRepository,
+    tiposPagoRepository: tiendaOnlineTiposPagoRepository,
+    ventasRepository: tiendaOnlineVentasRepository,
+    fiscalRepository: tiendaOnlineFiscalRepository,
+    fiscalService: tiendaOnlineFiscalService,
   });
+
+  const tiendaOnlineSchedulerService = new TiendaOnlineSchedulerService(
+    tiendaOnlineEjecucionService,
+    applicationLogger,
+  );
 
   const emailSender: EmailSender = new NodemailerEmailSender();
 
@@ -1049,6 +1100,7 @@ export default function createApplicationComposition(
     otpvV3RestoreUnlockService,
     otpvV3RestoreFinalizeService,
     backupAutomaticSchedulerService,
+    tiendaOnlineSchedulerService,
   );
   registerAlmacenIpc(
     getMainWindow,
@@ -1105,7 +1157,12 @@ export default function createApplicationComposition(
     ventasTicketBaiService,
   );
 
-  registerLegacyImportIpc(legacyImportService, backupAutomaticSchedulerService);
+  registerLegacyImportIpc(
+    legacyImportService,
+    backupAutomaticSchedulerService,
+    tiendaOnlineSchedulerService,
+  );
+
   registerSystemIpc(getMainWindow, systemService);
   registerPrintingIpc(getMainWindow, printingService);
 
@@ -1114,12 +1171,14 @@ export default function createApplicationComposition(
     configurationService,
     installationService,
     backupAutomaticSchedulerService,
+    tiendaOnlineSchedulerService,
   );
 
   return {
     applicationDatabase: operationalDatabase,
+    tiendaOnlineDatabase,
     applicationLogger,
     backupAutomaticSchedulerService,
-    tiendaOnlineEjecucionService,
+    tiendaOnlineSchedulerService,
   };
 }

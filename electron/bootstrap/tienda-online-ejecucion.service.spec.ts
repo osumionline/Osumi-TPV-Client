@@ -718,4 +718,26 @@ describe('TiendaOnlineEjecucionService', (): void => {
     expect(fixture.secretStorage.load).not.toHaveBeenCalled();
     expect(fixture.fetchImplementation).not.toHaveBeenCalled();
   });
+
+  it('impide procesar una factura con entorno histórico de producción durante una prueba', async (): Promise<void> => {
+    const fixture = createFixture();
+
+    fixture.fiscalRepository.findByVentaId.mockResolvedValue({
+      ...createFiscalRecord(1, 'pendiente'),
+      entorno: 'production',
+    });
+
+    const execution = await fixture.service.execute(TEST_URL);
+
+    expect(execution.result?.pedidos[0]).toMatchObject({
+      estado: 'fiscal-error',
+      ventaId: 1,
+    });
+
+    expect(fixture.fiscalService.processInitial).not.toHaveBeenCalled();
+
+    expect(fixture.fiscalService.reconcile).not.toHaveBeenCalled();
+
+    expect(fixture.fetchImplementation).toHaveBeenCalledTimes(1);
+  });
 });

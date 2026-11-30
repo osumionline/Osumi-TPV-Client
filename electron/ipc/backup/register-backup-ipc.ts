@@ -9,6 +9,7 @@ import type BackupRestoreSelectionService from '@backend/application/backup/back
 import type BackupService from '@backend/application/backup/backup.service';
 import type OtpvV3RestoreFinalizeService from '@backend/application/backup/otpv-v3-restore-finalize.service';
 import type OtpvV3RestoreUnlockService from '@backend/application/backup/otpv-v3-restore-unlock.service';
+import type { TiendaOnlineSchedulerService } from '@bootstrap/tienda-online-scheduler.service';
 import type BackupAutomaticInfo from '@desktop-contracts/backup/backup-automatic-info.interface';
 import type BackupCreateResult from '@desktop-contracts/backup/backup-create-result.interface';
 import type {
@@ -42,6 +43,7 @@ export default function registerBackupIpc(
   restoreUnlockService: OtpvV3RestoreUnlockService,
   restoreFinalizeService: OtpvV3RestoreFinalizeService,
   backupAutomaticSchedulerService: BackupAutomaticSchedulerService,
+  tiendaOnlineSchedulerService: TiendaOnlineSchedulerService,
 ): void {
   ipcMain.handle(IPC_CHANNELS.backupCreateLocal, async (event): Promise<BackupCreateResult> => {
     assertTrustedSender(event, getMainWindow);
@@ -178,7 +180,9 @@ export default function registerBackupIpc(
       assertTrustedSender(event, getMainWindow);
 
       const result: BackupRestoreFinalizeResult =
-        await restoreFinalizeService.finalize(selectionId);
+        await tiendaOnlineSchedulerService.runConfigurationChange(
+          (): Promise<BackupRestoreFinalizeResult> => restoreFinalizeService.finalize(selectionId),
+        );
 
       backupAutomaticSchedulerService.reevaluate();
 

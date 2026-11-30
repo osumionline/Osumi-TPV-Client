@@ -9,10 +9,12 @@ import type LegacyImportStartResult from '@desktop-contracts/legacy-import/legac
 import ipcChannels from '@ipc/channels';
 import type { IpcMainInvokeEvent } from 'electron';
 import { ipcMain } from 'electron';
+import type { TiendaOnlineSchedulerService } from '@bootstrap/tienda-online-scheduler.service';
 
 export default function registerLegacyImportIpc(
   legacyImportService: LegacyImportService,
   backupAutomaticSchedulerService: BackupAutomaticSchedulerService,
+  tiendaOnlineSchedulerService: TiendaOnlineSchedulerService,
 ): void {
   ipcMain.handle(
     ipcChannels.legacyImportSelectPackage,
@@ -42,16 +44,17 @@ export default function registerLegacyImportIpc(
     ipcChannels.legacyImportStart,
 
     async (event: IpcMainInvokeEvent, selectionId: string): Promise<LegacyImportStartResult> => {
-      const result: LegacyImportStartResult = await legacyImportService.startImport(
-        selectionId,
-        (progress: LegacyImportProgress): void => {
-          if (event.sender.isDestroyed()) {
-            return;
-          }
+      const result: LegacyImportStartResult =
+        await tiendaOnlineSchedulerService.runConfigurationChange(
+          (): Promise<LegacyImportStartResult> =>
+            legacyImportService.startImport(selectionId, (progress: LegacyImportProgress): void => {
+              if (event.sender.isDestroyed()) {
+                return;
+              }
 
-          event.sender.send(ipcChannels.legacyImportProgress, progress);
-        },
-      );
+              event.sender.send(ipcChannels.legacyImportProgress, progress);
+            }),
+        );
 
       if (result.status === 'installed') {
         backupAutomaticSchedulerService.reevaluate();

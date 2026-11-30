@@ -28,6 +28,7 @@ protocol.registerSchemesAsPrivileged([
 let applicationComposition: ApplicationComposition | null = null;
 let applicationLogger: ApplicationLogger | null = null;
 
+let applicationQuitPreparing: boolean = false;
 let applicationQuitPrepared: boolean = false;
 
 app.enableSandbox();
@@ -82,60 +83,40 @@ app
     );
 
     /*
-     * Ejecución manual de sincronización en desarrollo.
+     * Opciones explícitas de sincronización en desarrollo.
      *
-     * Requiere indicar expresamente la URL de pruebas.
-     * El arranque normal no ejecuta esta operación.
+     * La sincronización manual y la periódica son
+     * mutuamente excluyentes.
      */
     const tiendaOnlineTestUrl: string | undefined = process.env['OSUMI_TPV_SYNC_TEST_URL'];
 
-    if (!app.isPackaged && tiendaOnlineTestUrl !== undefined) {
-      try {
-        const execution =
-          await applicationComposition.tiendaOnlineEjecucionService.execute(tiendaOnlineTestUrl);
+    const tiendaOnlineSchedulerTestUrl: string | undefined =
+      process.env['OSUMI_TPV_SYNC_SCHEDULER_TEST_URL'];
 
-        if (execution.outcome === 'completed') {
-          const result = execution.result;
-
-          const acknowledged: number = result.pedidos.filter(
-            (pedido): boolean => pedido.estado === 'acknowledged',
-          ).length;
-
-          applicationComposition.applicationLogger.info({
-            area: 'tienda-online',
-            operation: 'manual-sync',
-            message: 'Finalizada la sincronización manual de tienda online.',
-            context: {
-              paginas: result.paginas,
-              pedidos: result.pedidos.length,
-              confirmados: acknowledged,
-              pendientes: result.pedidos.length - acknowledged,
-              limiteAlcanzado: result.limiteAlcanzado,
-            },
-          });
-        } else {
-          applicationComposition.applicationLogger.info({
-            area: 'tienda-online',
-            operation: 'manual-sync',
-            message: 'No se ha iniciado la sincronización manual.',
-            context: {
-              outcome: execution.outcome,
-            },
-          });
-        }
-      } catch {
-        applicationComposition.applicationLogger.error({
-          area: 'tienda-online',
-          operation: 'manual-sync',
-          message: 'No se ha podido completar la sincronización manual de pruebas.',
-        });
+    if (!app.isPackaged) {
+      if (tiendaOnlineTestUrl !== undefined && tiendaOnlineSchedulerTestUrl !== undefined) {
+        throw new Error(
+          'No se pueden activar simultáneamente los dos modos de prueba de sincronización.',
+        );
       }
+
+      if (tiendaOnlineTestUrl !== undefined) {
+        await applicationComposition.tiendaOnlineSchedulerService.runOnce(tiendaOnlineTestUrl);
+      }
+    }
+
+    if (applicationQuitPreparing) {
+      return;
     }
 
     /*
      * Ventana principal.
      */
     await createMainWindow();
+
+    if (applicationQuitPreparing) {
+      return;
+    }
 
     /*
      * Copias remotas automáticas.
@@ -144,6 +125,16 @@ app
      * asíncrona y no bloquea el arranque de la ventana.
      */
     applicationComposition.backupAutomaticSchedulerService.start();
+
+    /*
+     * Sincronización periódica de pedidos online.
+     *
+     * Durante el desarrollo se exige una activación
+     * expresa y una URL de pruebas.
+     */
+    if (!app.isPackaged && tiendaOnlineSchedulerTestUrl !== undefined) {
+      applicationComposition.tiendaOnlineSchedulerService.start(tiendaOnlineSchedulerTestUrl);
+    }
 
     applicationComposition.applicationLogger.info({
       area: 'application',
@@ -160,6 +151,8 @@ app
      */
     powerMonitor.on('resume', (): void => {
       applicationComposition?.backupAutomaticSchedulerService.reevaluate();
+
+      applicationComposition?.tiendaOnlineSchedulerService.reevaluate();
     });
 
     app.on('activate', (): void => {
@@ -194,33 +187,72 @@ app.on('before-quit', (event): void => {
     return;
   }
 
-  applicationComposition.backupAutomaticSchedulerService.stop();
-
   event.preventDefault();
 
-  void applicationComposition.applicationDatabase
-    .disconnect()
-    .catch((error: unknown): void => {
-      applicationComposition?.applicationLogger.error({
-        area: 'database',
-        operation: 'disconnect',
-        message: 'No se ha podido cerrar la base de datos de la aplicación.',
-        error,
-      });
-    })
-    .finally(async (): Promise<void> => {
-      applicationComposition?.applicationLogger.info({
+  if (applicationQuitPreparing) {
+    return;
+  }
+
+  applicationQuitPreparing = true;
+
+  const composition: ApplicationComposition = applicationComposition;
+
+  composition.backupAutomaticSchedulerService.stop();
+
+  void (async (): Promise<void> => {
+    try {
+      /*
+       * No desconectar SQLite mientras exista una
+       * sincronización o modificación de configuración
+       * coordinada por el scheduler online.
+       */
+      await composition.tiendaOnlineSchedulerService.stop();
+
+      const results = await Promise.allSettled([
+        composition.tiendaOnlineDatabase.disconnect(),
+        composition.applicationDatabase.disconnect(),
+      ]);
+
+      for (const [index, result] of results.entries()) {
+        if (result.status !== 'rejected') {
+          continue;
+        }
+
+        composition.applicationLogger.error({
+          area: 'database',
+          operation: 'disconnect',
+          message: 'No se ha podido cerrar una conexión SQLite.',
+          error: result.reason,
+          context: {
+            connection: index === 0 ? 'tienda-online' : 'operational',
+          },
+        });
+      }
+
+      composition.applicationLogger.info({
         area: 'application',
         operation: 'shutdown',
-        message: 'Osumi TPV Client se ha cerrado correctamente.',
+        message: 'Finalizada la preparación del cierre de Osumi TPV Client.',
       });
+    } catch (error: unknown) {
+      composition.applicationLogger.error({
+        area: 'application',
+        operation: 'shutdown',
+        message: 'Se ha producido un error preparando el cierre.',
+        error,
+      });
+    } finally {
+      try {
+        await composition.applicationLogger.flush();
+      } finally {
+        applicationQuitPrepared = true;
 
-      await applicationComposition?.applicationLogger.flush();
-
-      applicationQuitPrepared = true;
-
-      app.quit();
-    });
+        app.quit();
+      }
+    }
+  })().catch((error: unknown): void => {
+    console.error('No se han podido finalizar todas las operaciones de cierre:', error);
+  });
 });
 
 app.on('window-all-closed', (): void => {

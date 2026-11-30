@@ -154,17 +154,34 @@ export class TiendaOnlineEjecucionService {
         },
       );
 
+      const fiscalService: Pick<VentasTicketBaiService, 'processInitial' | 'reconcile'> =
+        expectedTestUrl === undefined
+          ? this.dependencies.fiscalService
+          : {
+              processInitial: async (idVenta: number): Promise<void> => {
+                await this.assertTestFiscalEnvironment(idVenta);
+
+                await this.dependencies.fiscalService.processInitial(idVenta);
+              },
+
+              reconcile: async (idVenta: number): Promise<void> => {
+                await this.assertTestFiscalEnvironment(idVenta);
+
+                await this.dependencies.fiscalService.reconcile(idVenta);
+              },
+            };
+
       const importacionService = new TiendaOnlineImportacionService(
         pedidosService,
         commandBuilder,
         this.dependencies.ventasRepository,
-        this.dependencies.fiscalService,
+        fiscalService,
       );
 
       const sincronizacionService = new TiendaOnlineSincronizacionService(
         importacionService,
         this.dependencies.fiscalRepository,
-        this.dependencies.fiscalService,
+        fiscalService,
         client,
         profile.politicaAck,
       );
@@ -177,6 +194,18 @@ export class TiendaOnlineEjecucionService {
       };
     } finally {
       this.running = false;
+    }
+  }
+
+  /**
+   * Impide procesar durante las pruebas una factura
+   * cuyo entorno histórico sea producción.
+   */
+  private async assertTestFiscalEnvironment(idVenta: number): Promise<void> {
+    const record = await this.dependencies.fiscalRepository.findByVentaId(idVenta);
+
+    if (record?.entorno === 'production') {
+      throw new Error('La venta pertenece al entorno TicketBAI de producción.');
     }
   }
 

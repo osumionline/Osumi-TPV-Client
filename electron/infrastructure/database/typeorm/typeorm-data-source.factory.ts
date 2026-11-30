@@ -2,6 +2,12 @@ import { DataSource } from 'typeorm';
 
 export default class TypeOrmDataSourceFactory {
   /**
+   * Permite configurar el tiempo de espera ante
+   * bloqueos de escritura de SQLite.
+   */
+  constructor(private readonly writeTimeoutMs: number = 5000) {}
+
+  /**
    * Crea una conexión operativa de lectura/escritura
    * utilizando WAL.
    */
@@ -18,7 +24,7 @@ export default class TypeOrmDataSourceFactory {
       migrations: [],
 
       enableWAL: true,
-      timeout: 5000,
+      timeout: this.writeTimeoutMs,
     });
   }
 
