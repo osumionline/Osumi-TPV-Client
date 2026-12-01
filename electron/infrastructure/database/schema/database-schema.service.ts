@@ -19,6 +19,12 @@ interface DatabaseTableRow {
   readonly name: string;
 }
 
+interface DatabaseSchemaObjectRow {
+  readonly type: string;
+  readonly name: string;
+  readonly sql: string;
+}
+
 interface IntegrityCheckRow {
   readonly integrity_check: string;
 }
@@ -101,6 +107,8 @@ export default class DatabaseSchemaService {
     await this.assertDatabaseIdentity(queryRunner);
 
     await this.assertExpectedTables(queryRunner);
+
+    await this.assertExpectedSchemaObjects(queryRunner);
 
     await this.assertApplicationMetadata(queryRunner);
 
@@ -367,6 +375,96 @@ export default class DatabaseSchemaService {
         `Inesperadas: ${unexpectedTables.join(', ') || 'ninguna'}.`,
       ].join(' '),
     );
+  }
+
+  /**
+   * Comprueba las definiciones de tablas, índices y
+   * triggers contra el esquema esperado.
+   *
+   * Durante el desarrollo, distintas estructuras pueden
+   * compartir el mismo número de versión. Comprobar
+   * únicamente la existencia de las tablas no garantiza
+   * que sean compatibles con la aplicación.
+   */
+  private async assertExpectedSchemaObjects(queryRunner: QueryRunner): Promise<void> {
+    const expected: Map<string, string> = new Map<string, string>();
+
+    for (const definition of this.definitions) {
+      for (const statement of definition.statements) {
+        const description: string = this.getStatementDescription(statement);
+
+        if (expected.has(description)) {
+          throw new Error(`El esquema esperado contiene un objeto duplicado: ${description}.`);
+        }
+
+        expected.set(description, this.normalizeSchemaSql(statement));
+      }
+    }
+
+    const rows: readonly DatabaseSchemaObjectRow[] = (await queryRunner.query(`
+      SELECT
+        type,
+        name,
+        sql
+      FROM sqlite_schema
+      WHERE
+        name NOT GLOB 'sqlite_*'
+        AND sql IS NOT NULL
+      ORDER BY type, name
+    `)) as readonly DatabaseSchemaObjectRow[];
+
+    const actual: Map<string, string> = new Map<string, string>();
+
+    for (const row of rows) {
+      const description: string = `${row.type.toUpperCase()} ${row.name}`;
+
+      actual.set(description, this.normalizeSchemaSql(row.sql));
+    }
+
+    const missing: string[] = [];
+    const unexpected: string[] = [];
+    const incompatible: string[] = [];
+
+    for (const [description, expectedSql] of expected) {
+      const actualSql: string | undefined = actual.get(description);
+
+      if (actualSql === undefined) {
+        missing.push(description);
+
+        continue;
+      }
+
+      if (actualSql !== expectedSql) {
+        incompatible.push(description);
+      }
+    }
+
+    for (const description of actual.keys()) {
+      if (!expected.has(description)) {
+        unexpected.push(description);
+      }
+    }
+
+    if (missing.length === 0 && unexpected.length === 0 && incompatible.length === 0) {
+      return;
+    }
+
+    throw new Error(
+      [
+        'Las definiciones del esquema SQLite no coinciden con las esperadas.',
+        `Objetos ausentes: ${missing.join(', ') || 'ninguno'}.`,
+        `Objetos inesperados: ${unexpected.join(', ') || 'ninguno'}.`,
+        `Objetos incompatibles: ${incompatible.join(', ') || 'ninguno'}.`,
+      ].join(' '),
+    );
+  }
+
+  /**
+   * Normaliza las diferencias de formato de las
+   * sentencias SQL almacenadas en sqlite_schema.
+   */
+  private normalizeSchemaSql(sql: string): string {
+    return sql.trim().replace(/;\s*$/, '').replace(/\s+/g, ' ');
   }
 
   private async assertApplicationMetadata(queryRunner: QueryRunner): Promise<void> {

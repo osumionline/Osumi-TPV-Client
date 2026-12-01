@@ -146,6 +146,68 @@ describe('FileOtpvV3RequiredContentValidator', (): void => {
       'assets/logo.webp no contiene una imagen válida.',
     );
   });
+
+  it('rechaza una copia anterior a la introducción de empleados estructurales', async (): Promise<void> => {
+    const dataSource: DataSource = dataSourceFactory.create(paths.databaseFile);
+
+    try {
+      await dataSource.initialize();
+
+      await dataSource.query('DROP INDEX uq_empleado_sistema_activo');
+
+      await dataSource.query('ALTER TABLE empleado DROP COLUMN sistema');
+    } finally {
+      await dataSource.destroy();
+    }
+
+    await expect(validator.validate(paths)).rejects.toMatchObject({
+      message: 'La base de datos incluida en la copia no es válida.',
+      cause: expect.objectContaining({
+        message: expect.stringContaining('TABLE empleado'),
+      }),
+    });
+  });
+
+  it('rechaza una copia que conserva las tablas pero no sus índices obligatorios', async (): Promise<void> => {
+    const dataSource: DataSource = dataSourceFactory.create(paths.databaseFile);
+
+    try {
+      await dataSource.initialize();
+
+      await dataSource.query('DROP INDEX uq_venta_origen_referencia_externa');
+    } finally {
+      await dataSource.destroy();
+    }
+
+    await expect(validator.validate(paths)).rejects.toMatchObject({
+      message: 'La base de datos incluida en la copia no es válida.',
+      cause: expect.objectContaining({
+        message: expect.stringContaining('INDEX uq_venta_origen_referencia_externa'),
+      }),
+    });
+  });
+
+  it('rechaza una copia con una estructura de tabla diferente aunque conserve la misma versión', async (): Promise<void> => {
+    const dataSource: DataSource = dataSourceFactory.create(paths.databaseFile);
+
+    try {
+      await dataSource.initialize();
+
+      await dataSource.query(`
+      ALTER TABLE empleado
+      ADD COLUMN columna_obsoleta TEXT
+    `);
+    } finally {
+      await dataSource.destroy();
+    }
+
+    await expect(validator.validate(paths)).rejects.toMatchObject({
+      message: 'La base de datos incluida en la copia no es válida.',
+      cause: expect.objectContaining({
+        message: expect.stringContaining('TABLE empleado'),
+      }),
+    });
+  });
 });
 
 /**
