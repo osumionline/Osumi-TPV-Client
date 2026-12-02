@@ -202,4 +202,125 @@ describe('HttpTiendaOnlinePedidosClient', (): void => {
       'El identificador de pedido para ACK no es válido.',
     );
   });
+
+  it('consulta el estado del catálogo mediante POST autenticado', async (): Promise<void> => {
+    let capturedInput: FetchInput | null = null;
+    let capturedInit: RequestInit | undefined;
+
+    const response = {
+      status: 'ok',
+      version: 1,
+      revision: '1'.repeat(32),
+    };
+
+    const mockFetch: typeof globalThis.fetch = async (input, init): Promise<Response> => {
+      capturedInput = input;
+      capturedInit = init;
+
+      return jsonResponse(response);
+    };
+
+    const client = new HttpTiendaOnlinePedidosClient(
+      'https://tienda.example/api/',
+      TOKEN,
+      mockFetch,
+    );
+
+    await expect(client.catalogState()).resolves.toEqual(response);
+
+    expect(capturedInput).toBe('https://tienda.example/api/tpv/catalog/state');
+
+    expect(capturedInit?.method).toBe('POST');
+    expect(capturedInit?.redirect).toBe('error');
+
+    expect(new Headers(capturedInit?.headers).get('Authorization')).toBe(`Bearer ${TOKEN}`);
+
+    expect(capturedInit?.body).toBe('{}');
+  });
+
+  it('publica una revisión y sus referencias comerciales', async (): Promise<void> => {
+    let capturedInput: FetchInput | null = null;
+    let capturedInit: RequestInit | undefined;
+
+    const revision: string = '1'.repeat(32);
+
+    const items = [
+      {
+        localizador: '123',
+        stock: 7,
+        priceCents: 1295,
+        discountPriceCents: null,
+      },
+    ];
+
+    const response = {
+      status: 'ok',
+      version: 1,
+      revision: '2'.repeat(32),
+      items: [
+        {
+          localizador: '123',
+          status: 'updated',
+        },
+      ],
+    };
+
+    const mockFetch: typeof globalThis.fetch = async (input, init): Promise<Response> => {
+      capturedInput = input;
+      capturedInit = init;
+
+      return jsonResponse(response);
+    };
+
+    const client = new HttpTiendaOnlinePedidosClient(
+      'https://tienda.example/api/',
+      TOKEN,
+      mockFetch,
+    );
+
+    await expect(client.publishCatalog(revision, items)).resolves.toEqual(response);
+
+    expect(capturedInput).toBe('https://tienda.example/api/tpv/catalog/update');
+
+    expect(capturedInit?.method).toBe('POST');
+
+    expect(new Headers(capturedInit?.headers).get('Authorization')).toBe(`Bearer ${TOKEN}`);
+
+    expect(JSON.parse(String(capturedInit?.body))).toEqual({
+      revision,
+      items,
+    });
+  });
+
+  it('rechaza lotes de catálogo inválidos antes de conectar', async (): Promise<void> => {
+    const mockFetch: typeof globalThis.fetch = async (): Promise<Response> => {
+      throw new Error('No debería realizarse una petición.');
+    };
+
+    const client = new HttpTiendaOnlinePedidosClient('https://tienda.example', TOKEN, mockFetch);
+
+    const revision: string = '1'.repeat(32);
+
+    const item = {
+      localizador: '123',
+      stock: 7,
+      priceCents: 1295,
+      discountPriceCents: null,
+    };
+
+    await expect(client.publishCatalog(revision, [])).rejects.toThrow(
+      'El lote de publicación de catálogo no es válido.',
+    );
+
+    await expect(client.publishCatalog('incorrecta', [item])).rejects.toThrow(
+      'El lote de publicación de catálogo no es válido.',
+    );
+
+    await expect(
+      client.publishCatalog(
+        revision,
+        Array.from({ length: 101 }, () => item),
+      ),
+    ).rejects.toThrow('El lote de publicación de catálogo no es válido.');
+  });
 });

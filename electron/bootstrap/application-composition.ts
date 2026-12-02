@@ -115,6 +115,7 @@ import type AssetUrlBuilder from '@backend/contracts/system/asset-url-builder.in
 import type { ImageProcessor } from '@backend/contracts/system/image-processor.interface';
 import type { TicketBaiClient } from '@backend/contracts/ticket-bai/ticket-bai-client.interface';
 import type TiendaOnlineArticulosRepository from '@backend/contracts/tienda-online/tienda-online-articulos.repository.interface';
+import type { TiendaOnlineCatalogoRepository } from '@backend/contracts/tienda-online/tienda-online-catalogo.interface';
 import type TipoPagoRepository from '@backend/contracts/tipos-pago/tipo-pago.repository.interface';
 import type VentaTicketPdfStorage from '@backend/contracts/ventas/venta-ticket-pdf-storage.interface';
 import type VentasArticulosRepository from '@backend/contracts/ventas/ventas-articulos.repository.interface';
@@ -168,6 +169,7 @@ import TypeOrmInstallationDatabase from '@infrastructure/database/typeorm/typeor
 import TypeOrmMarcaRepository from '@infrastructure/database/typeorm/typeorm-marca.repository';
 import TypeOrmProveedorRepository from '@infrastructure/database/typeorm/typeorm-proveedor.repository';
 import TypeOrmReservasRepository from '@infrastructure/database/typeorm/typeorm-reservas.repository';
+import TypeOrmTiendaOnlineCatalogoRepository from '@infrastructure/database/typeorm/typeorm-tienda-online-catalogo.repository';
 import TypeOrmTipoPagoRepository from '@infrastructure/database/typeorm/typeorm-tipo-pago.repository';
 import TypeOrmVentasArticulosRepository from '@infrastructure/database/typeorm/typeorm-ventas-articulos.repository';
 import TypeOrmVentasContextRepository from '@infrastructure/database/typeorm/typeorm-ventas-context.repository';
@@ -841,6 +843,9 @@ export default function createApplicationComposition(
   const tiendaOnlineArticulosRepository: TiendaOnlineArticulosRepository =
     new TypeOrmVentasArticulosRepository(tiendaOnlineDatabase);
 
+  const tiendaOnlineCatalogoRepository: TiendaOnlineCatalogoRepository =
+    new TypeOrmTiendaOnlineCatalogoRepository(tiendaOnlineDatabase);
+
   const tiendaOnlineTiposPagoRepository: TipoPagoRepository = new TypeOrmTipoPagoRepository(
     tiendaOnlineDatabase,
   );
@@ -875,6 +880,7 @@ export default function createApplicationComposition(
     appDataRepository,
     secretStorage: operationalSecretStorage,
     articulosRepository: tiendaOnlineArticulosRepository,
+    catalogoRepository: tiendaOnlineCatalogoRepository,
     tiposPagoRepository: tiendaOnlineTiposPagoRepository,
     ventasRepository: tiendaOnlineVentasRepository,
     fiscalRepository: tiendaOnlineFiscalRepository,

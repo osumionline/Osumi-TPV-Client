@@ -1,3 +1,7 @@
+import type {
+  TiendaOnlineCatalogoClient,
+  TiendaOnlineCatalogoItem,
+} from '@backend/contracts/tienda-online/tienda-online-catalogo.interface';
 import type TiendaOnlinePedidosClient from '@backend/contracts/tienda-online/tienda-online-pedidos.client.interface';
 import type AppData from '@desktop-contracts/configuration/app-data.interface';
 import type { InstallationSecretsData } from '@desktop-contracts/configuration/installation-command.interface';
@@ -11,7 +15,9 @@ const MAX_RESPONSE_LENGTH: number = 1_000_000;
  * Utiliza la URL y el secreto configurados para la tienda
  * conectada. No conoce la plataforma comercial concreta.
  */
-export default class HttpTiendaOnlinePedidosClient implements TiendaOnlinePedidosClient {
+export default class HttpTiendaOnlinePedidosClient
+  implements TiendaOnlinePedidosClient, TiendaOnlineCatalogoClient
+{
   private readonly baseUrl: string;
   private readonly secret: string;
 
@@ -93,13 +99,42 @@ export default class HttpTiendaOnlinePedidosClient implements TiendaOnlinePedido
   }
 
   /**
+   * Consulta si es posible publicar stock y precios,
+   * recuperando la revisión vigente del servidor.
+   */
+  async catalogState(): Promise<unknown> {
+    return this.request('/tpv/catalog/state', {});
+  }
+
+  /**
+   * Publica un lote de valores comerciales absolutos
+   * utilizando una revisión previamente obtenida.
+   *
+   * La validación de la respuesta corresponde al
+   * servicio de sincronización de catálogo.
+   */
+  async publishCatalog(
+    revision: string,
+    items: readonly TiendaOnlineCatalogoItem[],
+  ): Promise<unknown> {
+    if (!/^[a-f0-9]{32}$/.test(revision) || items.length === 0 || items.length > 100) {
+      throw new Error('El lote de publicación de catálogo no es válido.');
+    }
+
+    return this.request('/tpv/catalog/update', {
+      revision,
+      items,
+    });
+  }
+
+  /**
    * Ejecuta una petición JSON autenticada.
    *
    * No registra ni incorpora el secreto a los mensajes
    * de error. Los redirects están prohibidos para evitar
    * transferir la credencial a otro destino.
    */
-  private async request(path: string, body: Readonly<Record<string, number>>): Promise<unknown> {
+  private async request(path: string, body: Readonly<Record<string, unknown>>): Promise<unknown> {
     let response: Response;
 
     try {

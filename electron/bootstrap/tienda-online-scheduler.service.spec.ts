@@ -1,4 +1,6 @@
+import { createEmptyCatalogoResult } from '@backend/application/tienda-online/tienda-online-catalogo.service';
 import type { TiendaOnlineSincronizacionPedidoResultado } from '@backend/application/tienda-online/tienda-online-sincronizacion.service';
+import type { TiendaOnlineCatalogoResultado } from '@backend/contracts/tienda-online/tienda-online-catalogo.interface';
 import type { ApplicationLogEvent } from '@backend/domain/logging/application-log.types';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TiendaOnlineEjecucionResultado } from './tienda-online-ejecucion.service';
@@ -16,6 +18,7 @@ const TEST_URL: string = 'https://tienda.example.test';
 function createCompleted(
   pedidos: readonly TiendaOnlineSincronizacionPedidoResultado[] = [],
   limiteAlcanzado: boolean = false,
+  catalogo: TiendaOnlineCatalogoResultado = createEmptyCatalogoResult('completed'),
 ): TiendaOnlineEjecucionResultado {
   return {
     outcome: 'completed',
@@ -25,6 +28,7 @@ function createCompleted(
       limiteAlcanzado,
       pedidos,
     },
+    catalogo,
   };
 }
 
@@ -522,5 +526,82 @@ describe('TiendaOnlineSchedulerService', (): void => {
     await stopping;
 
     expect(stopped).toBe(true);
+  });
+
+  it('registra una publicación aplazada por conflicto de revisión', async (): Promise<void> => {
+    fixture.executor.execute.mockResolvedValueOnce(
+      createCompleted([], false, {
+        ...createEmptyCatalogoResult('conflict'),
+        lotes: 1,
+        actualizados: 100,
+      }),
+    );
+
+    fixture.scheduler.start(TEST_URL);
+
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(fixture.logger.warn).toHaveBeenCalledExactlyOnceWith({
+      area: 'tienda-online',
+      operation: 'catalog-sync',
+      message: 'No se ha podido completar la publicación del catálogo.',
+      context: {
+        manual: false,
+        estado: 'conflict',
+        lotes: 1,
+        actualizados: 100,
+        noEncontrados: 0,
+        ambiguos: 0,
+        localizadorInvalido: null,
+        faseError: null,
+      },
+    });
+  });
+
+  it('registra referencias ambiguas sin generar avisos por artículos exclusivamente presenciales', async (): Promise<void> => {
+    fixture.executor.execute.mockResolvedValueOnce(
+      createCompleted([], false, {
+        ...createEmptyCatalogoResult('completed'),
+        lotes: 1,
+        actualizados: 15,
+        noEncontrados: 84,
+        ambiguos: ['123'],
+      }),
+    );
+
+    fixture.scheduler.start(TEST_URL);
+
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(fixture.logger.warn).toHaveBeenCalledExactlyOnceWith({
+      area: 'tienda-online',
+      operation: 'catalog-reference-ambiguous',
+      message: 'Una referencia corresponde a varios artículos de la tienda online.',
+      context: {
+        localizador: '123',
+      },
+    });
+  });
+
+  it('no duplica las incidencias de pedidos que impiden publicar el catálogo', async (): Promise<void> => {
+    fixture.executor.execute.mockResolvedValueOnce(
+      createCompleted(
+        [createPedido('fiscal-not-ready')],
+        false,
+        createEmptyCatalogoResult('orders-not-ready'),
+      ),
+    );
+
+    fixture.scheduler.start(TEST_URL);
+
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(fixture.logger.warn).toHaveBeenCalledTimes(1);
+
+    expect(fixture.logger.warn).toHaveBeenCalledWith(
+      expect.objectContaining({
+        operation: 'order-pending',
+      }),
+    );
   });
 });

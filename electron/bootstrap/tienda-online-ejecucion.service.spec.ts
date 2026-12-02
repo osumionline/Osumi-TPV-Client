@@ -1,3 +1,5 @@
+import { createEmptyCatalogoResult } from '@backend/application/tienda-online/tienda-online-catalogo.service';
+import type { TiendaOnlineCatalogoRecord } from '@backend/contracts/tienda-online/tienda-online-catalogo.interface';
 import type GuardarVentaOnlineRecordCommand from '@backend/contracts/ventas/guardar-venta-online-record-command.interface';
 import type TipoPagoRecord from '@backend/domain/tipos-pago/tipo-pago-record.interface';
 import type { ArticuloVentaRecord } from '@backend/domain/ventas/articulo-venta-record.interface';
@@ -215,6 +217,14 @@ function createFixture() {
     ),
   };
 
+  const catalogoRepository = {
+    readSnapshot: vi.fn(async (): Promise<readonly TiendaOnlineCatalogoRecord[]> => {
+      events.push('catalog-snapshot');
+
+      return [];
+    }),
+  };
+
   const tiposPagoRepository = {
     findAll: vi.fn(async (): Promise<readonly TipoPagoRecord[]> => [createTipoPago()]),
   };
@@ -279,6 +289,38 @@ function createFixture() {
       );
     }
 
+    if (url.endsWith('/tpv/catalog/state')) {
+      events.push('catalog-state');
+
+      return new Response(
+        JSON.stringify({
+          status: 'ok',
+          version: 1,
+          revision: '1'.repeat(32),
+        }),
+        { status: 200 },
+      );
+    }
+
+    if (url.endsWith('/tpv/catalog/update')) {
+      events.push('catalog-update');
+
+      return new Response(
+        JSON.stringify({
+          status: 'ok',
+          version: 1,
+          revision: '2'.repeat(32),
+          items: [
+            {
+              localizador: '123',
+              status: 'updated',
+            },
+          ],
+        }),
+        { status: 200 },
+      );
+    }
+
     throw new Error('URL de prueba inesperada.');
   });
 
@@ -292,6 +334,7 @@ function createFixture() {
       ventasRepository,
       fiscalRepository,
       fiscalService,
+      catalogoRepository,
     },
     fetchImplementation,
   );
@@ -307,6 +350,7 @@ function createFixture() {
     ventasRepository,
     fiscalRepository,
     fiscalService,
+    catalogoRepository,
     fetchImplementation,
   };
 }
@@ -486,7 +530,20 @@ describe('TiendaOnlineEjecucionService', (): void => {
       ],
     });
 
-    expect(fixture.events).toEqual(['pending', 'save', 'fiscal:1', 'fiscal-read:1', 'ack']);
+    expect(fixture.events).toEqual([
+      'pending',
+      'save',
+      'fiscal:1',
+      'fiscal-read:1',
+      'ack',
+      'catalog-state',
+      'catalog-snapshot',
+    ]);
+
+    expect(execution).toMatchObject({
+      outcome: 'completed',
+      catalogo: createEmptyCatalogoResult('completed'),
+    });
 
     expect(fixture.articulosRepository.findByLocalizador).toHaveBeenCalledExactlyOnceWith(123);
 
@@ -507,7 +564,7 @@ describe('TiendaOnlineEjecucionService', (): void => {
       }),
     );
 
-    expect(fixture.fetchImplementation).toHaveBeenCalledTimes(2);
+    expect(fixture.fetchImplementation).toHaveBeenCalledTimes(3);
 
     expect(fixture.fetchImplementation).toHaveBeenNthCalledWith(
       1,
@@ -566,7 +623,7 @@ describe('TiendaOnlineEjecucionService', (): void => {
       estadoFiscal: 'no_aplica',
     });
 
-    expect(fixture.fetchImplementation).toHaveBeenCalledTimes(3);
+    expect(fixture.fetchImplementation).toHaveBeenCalledTimes(4);
   });
 
   it('recupera las credenciales en cada ejecución', async (): Promise<void> => {
@@ -587,8 +644,20 @@ describe('TiendaOnlineEjecucionService', (): void => {
     expect(fixture.secretStorage.load).toHaveBeenCalledTimes(2);
 
     expect(fixture.fetchImplementation).toHaveBeenNthCalledWith(
-      3,
+      4,
       `${TEST_URL}/tpv/orders/pending`,
+      expect.objectContaining({
+        headers: expect.objectContaining({
+          Authorization: `Bearer ${newSecret}`,
+        }),
+      }),
+    );
+
+    expect(fixture.fetchImplementation).toHaveBeenCalledTimes(6);
+
+    expect(fixture.fetchImplementation).toHaveBeenNthCalledWith(
+      6,
+      `${TEST_URL}/tpv/catalog/state`,
       expect.objectContaining({
         headers: expect.objectContaining({
           Authorization: `Bearer ${newSecret}`,
@@ -739,5 +808,143 @@ describe('TiendaOnlineEjecucionService', (): void => {
     expect(fixture.fiscalService.reconcile).not.toHaveBeenCalled();
 
     expect(fixture.fetchImplementation).toHaveBeenCalledTimes(1);
+  });
+
+  it('publica el catálogo después de confirmar el pedido', async (): Promise<void> => {
+    const fixture = createFixture();
+
+    fixture.catalogoRepository.readSnapshot.mockImplementationOnce(
+      async (): Promise<readonly TiendaOnlineCatalogoRecord[]> => {
+        fixture.events.push('catalog-snapshot');
+
+        return [
+          {
+            localizador: 123,
+            stock: 9,
+            priceCents: 1200,
+            discountPriceCents: null,
+          },
+        ];
+      },
+    );
+
+    const execution = await fixture.service.execute();
+
+    expect(execution).toMatchObject({
+      outcome: 'completed',
+      catalogo: {
+        estado: 'completed',
+        lotes: 1,
+        actualizados: 1,
+      },
+    });
+
+    expect(fixture.events).toEqual([
+      'pending',
+      'save',
+      'fiscal:1',
+      'fiscal-read:1',
+      'ack',
+      'catalog-state',
+      'catalog-snapshot',
+      'catalog-update',
+    ]);
+
+    expect(fixture.fetchImplementation).toHaveBeenNthCalledWith(
+      4,
+      `${TEST_URL}/tpv/catalog/update`,
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({
+          revision: '1'.repeat(32),
+          items: [
+            {
+              localizador: '123',
+              stock: 9,
+              priceCents: 1200,
+              discountPriceCents: null,
+            },
+          ],
+        }),
+        headers: expect.objectContaining({
+          Authorization: `Bearer ${TEST_SECRET}`,
+        }),
+      }),
+    );
+  });
+
+  it('no publica el catálogo si un pedido queda pendiente fiscalmente', async (): Promise<void> => {
+    const fixture = createFixture();
+
+    fixture.fiscalRepository.findByVentaId.mockResolvedValue(createFiscalRecord(1, 'rechazada'));
+
+    const execution = await fixture.service.execute();
+
+    expect(execution).toMatchObject({
+      outcome: 'completed',
+      catalogo: createEmptyCatalogoResult('orders-not-ready'),
+    });
+
+    expect(fixture.catalogoRepository.readSnapshot).not.toHaveBeenCalled();
+
+    expect(fixture.fetchImplementation).toHaveBeenCalledTimes(1);
+  });
+
+  it('no publica existencias cuando el ACK ha fallado', async (): Promise<void> => {
+    const fixture = createFixture();
+
+    fixture.fetchImplementation
+      .mockResolvedValueOnce(new Response(JSON.stringify(createPendingResponse()), { status: 200 }))
+      .mockResolvedValueOnce(new Response(null, { status: 503 }));
+
+    const execution = await fixture.service.execute();
+
+    expect(execution.result?.pedidos[0]).toMatchObject({
+      estado: 'ack-error',
+    });
+
+    expect(execution).toMatchObject({
+      outcome: 'completed',
+      catalogo: createEmptyCatalogoResult('orders-not-ready'),
+    });
+
+    expect(fixture.catalogoRepository.readSnapshot).not.toHaveBeenCalled();
+
+    expect(fixture.fetchImplementation).toHaveBeenCalledTimes(2);
+  });
+
+  it('conserva el resultado de los pedidos si falla la publicación del catálogo', async (): Promise<void> => {
+    const fixture = createFixture();
+
+    fixture.fetchImplementation
+      .mockResolvedValueOnce(new Response(JSON.stringify(createPendingResponse()), { status: 200 }))
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            status: 'ok',
+            acknowledged: true,
+          }),
+          { status: 200 },
+        ),
+      )
+      .mockResolvedValueOnce(new Response(null, { status: 503 }));
+
+    const execution = await fixture.service.execute();
+
+    expect(execution.result?.pedidos[0]).toMatchObject({
+      estado: 'acknowledged',
+      ventaId: 1,
+    });
+
+    expect(execution).toMatchObject({
+      outcome: 'completed',
+      catalogo: {
+        estado: 'technical-error',
+        faseError: 'state',
+        lotes: 0,
+      },
+    });
+
+    expect(fixture.catalogoRepository.readSnapshot).not.toHaveBeenCalled();
   });
 });

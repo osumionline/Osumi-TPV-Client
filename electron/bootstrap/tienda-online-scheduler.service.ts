@@ -1,4 +1,5 @@
 import type ApplicationLogger from '@backend/contracts/logging/application-logger.interface';
+import type { TiendaOnlineCatalogoResultado } from '@backend/contracts/tienda-online/tienda-online-catalogo.interface';
 import type {
   TiendaOnlineEjecucionResultado,
   TiendaOnlineEjecucionService,
@@ -255,6 +256,8 @@ export class TiendaOnlineSchedulerService {
       });
     }
 
+    this.logCatalogoResult(execution.catalogo, manual);
+
     for (const pedido of result.pedidos) {
       if (pedido.estado === 'acknowledged') {
         continue;
@@ -281,6 +284,75 @@ export class TiendaOnlineSchedulerService {
         context: {
           paginas: result.paginas,
           cursorFinal: result.cursorFinal,
+        },
+      });
+    }
+  }
+
+  /**
+   * Registra el resultado comercial de la publicación
+   * de stock y precios, independientemente de los pedidos.
+   *
+   * No registra una incidencia por cada artículo que
+   * solamente existe en el TPV presencial.
+   */
+  private logCatalogoResult(result: TiendaOnlineCatalogoResultado, manual: boolean): void {
+    if (result.estado === 'orders-not-ready') {
+      // Las incidencias de pedidos ya están registradas.
+      return;
+    }
+
+    const context = {
+      manual,
+      estado: result.estado,
+      lotes: result.lotes,
+      actualizados: result.actualizados,
+      noEncontrados: result.noEncontrados,
+      ambiguos: result.ambiguos.length,
+    };
+
+    if (result.estado !== 'completed') {
+      this.applicationLogger.warn({
+        area: 'tienda-online',
+        operation: 'catalog-sync',
+        message: 'No se ha podido completar la publicación del catálogo.',
+        context: {
+          ...context,
+          localizadorInvalido: result.localizadorInvalido,
+          faseError: result.faseError,
+        },
+      });
+    } else if (manual) {
+      this.applicationLogger.info({
+        area: 'tienda-online',
+        operation: 'catalog-sync',
+        message: 'Finalizada la publicación de stock y precios.',
+        context,
+      });
+    }
+
+    /*
+     * Limitamos las entradas individuales para evitar
+     * saturar el log si existen muchas referencias ambiguas.
+     */
+    for (const localizador of result.ambiguos.slice(0, 20)) {
+      this.applicationLogger.warn({
+        area: 'tienda-online',
+        operation: 'catalog-reference-ambiguous',
+        message: 'Una referencia corresponde a varios artículos de la tienda online.',
+        context: {
+          localizador,
+        },
+      });
+    }
+
+    if (result.ambiguos.length > 20) {
+      this.applicationLogger.warn({
+        area: 'tienda-online',
+        operation: 'catalog-reference-ambiguous',
+        message: 'Existen referencias ambiguas adicionales en el catálogo.',
+        context: {
+          total: result.ambiguos.length,
         },
       });
     }

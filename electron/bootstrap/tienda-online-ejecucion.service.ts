@@ -1,4 +1,8 @@
 import TiendaOnlineArticuloResolver from '@backend/application/tienda-online/tienda-online-articulo-resolver';
+import {
+  createEmptyCatalogoResult,
+  TiendaOnlineCatalogoService,
+} from '@backend/application/tienda-online/tienda-online-catalogo.service';
 import { TiendaOnlineImportacionService } from '@backend/application/tienda-online/tienda-online-importacion.service';
 import TiendaOnlineLineasMapper from '@backend/application/tienda-online/tienda-online-lineas.mapper';
 import TiendaOnlinePedidosPendientesParser from '@backend/application/tienda-online/tienda-online-pedidos-pendientes.parser';
@@ -13,6 +17,10 @@ import type ApplicationStateReader from '@backend/contracts/application/applicat
 import type AppDataRepository from '@backend/contracts/configuration/app-data.repository';
 import type SecretStorage from '@backend/contracts/configuration/secret-storage.interface';
 import type TiendaOnlineArticulosRepository from '@backend/contracts/tienda-online/tienda-online-articulos.repository.interface';
+import type {
+  TiendaOnlineCatalogoRepository,
+  TiendaOnlineCatalogoResultado,
+} from '@backend/contracts/tienda-online/tienda-online-catalogo.interface';
 import type TipoPagoRepository from '@backend/contracts/tipos-pago/tipo-pago.repository.interface';
 import type VentasPersistenciaRepository from '@backend/contracts/ventas/ventas-persistencia.repository.interface';
 import type VentasTicketBaiRepository from '@backend/contracts/ventas/ventas-ticket-bai.repository.interface';
@@ -33,6 +41,7 @@ export interface TiendaOnlineEjecucionDependencies {
   readonly appDataRepository: Pick<AppDataRepository, 'load'>;
   readonly secretStorage: Pick<SecretStorage, 'load'>;
   readonly articulosRepository: TiendaOnlineArticulosRepository;
+  readonly catalogoRepository: TiendaOnlineCatalogoRepository;
   readonly tiposPagoRepository: Pick<TipoPagoRepository, 'findAll'>;
   readonly ventasRepository: Pick<VentasPersistenciaRepository, 'saveOnline'>;
   readonly fiscalRepository: Pick<VentasTicketBaiRepository, 'findByVentaId'>;
@@ -49,7 +58,7 @@ export type TiendaOnlineEjecucionOmitida =
  * Resultado de solicitar una ejecución operativa.
  *
  * completed indica que la pasada ha finalizado,
- * no que todos sus pedidos hayan recibido ACK.
+ * no que todas sus operaciones hayan sido exitosas.
  */
 export type TiendaOnlineEjecucionResultado =
   | {
@@ -59,6 +68,7 @@ export type TiendaOnlineEjecucionResultado =
   | {
       readonly outcome: 'completed';
       readonly result: TiendaOnlineSincronizacionResultado;
+      readonly catalogo: TiendaOnlineCatalogoResultado;
     };
 
 /**
@@ -188,9 +198,21 @@ export class TiendaOnlineEjecucionService {
 
       const result: TiendaOnlineSincronizacionResultado = await sincronizacionService.runOnce();
 
+      const ordersReady: boolean =
+        !result.limiteAlcanzado &&
+        result.pedidos.every((pedido): boolean => pedido.estado === 'acknowledged');
+
+      const catalogo: TiendaOnlineCatalogoResultado = ordersReady
+        ? await new TiendaOnlineCatalogoService(
+            this.dependencies.catalogoRepository,
+            client,
+          ).runOnce()
+        : createEmptyCatalogoResult('orders-not-ready');
+
       return {
         outcome: 'completed',
         result,
+        catalogo,
       };
     } finally {
       this.running = false;
