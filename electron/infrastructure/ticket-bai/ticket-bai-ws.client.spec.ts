@@ -7,7 +7,7 @@ import type {
   TicketBaiResendInvoiceResult,
 } from '@backend/contracts/ticket-bai/ticket-bai-client.interface';
 import TicketBaiWsTicketBaiClient from '@infrastructure/ticket-bai/ticket-bai-ws.client';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 type FetchInput = Parameters<typeof globalThis.fetch>[0];
 
@@ -352,6 +352,121 @@ describe('TicketBaiWsTicketBaiClient', (): void => {
 
       expect(error.kind).toBe('permanent');
     }
+  });
+
+  it.each(['create', 'get', 'resend'] as const)(
+    'no interpreta PARTIAL como un resultado válido de %s',
+    async (operation): Promise<void> => {
+      const payload = {
+        result: 'PARTIAL',
+        return: {
+          huella_tbai: 'TBAI-HUELLA',
+          qr: 'QR-BASE64',
+          url: 'https://example.test/tbai',
+        },
+        msg: ['Resultado parcial inesperado.'],
+      };
+
+      const fetchImplementation = vi.fn<typeof globalThis.fetch>((): Promise<Response> =>
+        Promise.resolve(
+          new Response(JSON.stringify(payload), {
+            status: 200,
+            headers: {
+              'Content-Type': 'application/json',
+            },
+          }),
+        ),
+      );
+
+      const client = new TicketBaiWsTicketBaiClient(fetchImplementation);
+
+      const configuration = createConfiguration();
+
+      const reference = {
+        serie: 'TPV01',
+        numero: '000123',
+      };
+
+      const execution =
+        operation === 'create'
+          ? client.createInvoice(configuration, createRequest())
+          : operation === 'get'
+            ? client.getInvoice(configuration, reference)
+            : client.resendInvoice(configuration, reference);
+
+      await expect(execution).rejects.toMatchObject({
+        name: 'TicketBaiClientError',
+        kind: 'temporary',
+        responsePayload: JSON.stringify(payload),
+      });
+
+      expect(fetchImplementation).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('clasifica HTTP 429 como temporal sin repetir automáticamente el envío', async (): Promise<void> => {
+    const payload = JSON.stringify({
+      result: 'ERROR',
+      return: null,
+      msg: 'Too many requests',
+    });
+
+    const fetchImplementation = vi.fn<typeof globalThis.fetch>((): Promise<Response> =>
+      Promise.resolve(
+        new Response(payload, {
+          status: 429,
+          headers: {
+            'Content-Type': 'application/json',
+            'Retry-After': '1',
+          },
+        }),
+      ),
+    );
+
+    const client = new TicketBaiWsTicketBaiClient(fetchImplementation);
+
+    await expect(
+      client.createInvoice(createConfiguration(), createRequest()),
+    ).rejects.toMatchObject({
+      name: 'TicketBaiClientError',
+      kind: 'temporary',
+      httpStatus: 429,
+      responsePayload: payload,
+    });
+
+    expect(fetchImplementation).toHaveBeenCalledTimes(1);
+  });
+
+  it('conserva los mensajes múltiples de un rechazo del API', async (): Promise<void> => {
+    const payload = {
+      result: 'ERROR',
+      return: [],
+      msg: ['Primer error de validación.', 'Segundo error de validación.'],
+    };
+
+    const fetchImplementation = vi.fn<typeof globalThis.fetch>((): Promise<Response> =>
+      Promise.resolve(
+        new Response(JSON.stringify(payload), {
+          status: 200,
+          headers: {
+            'Content-Type': 'application/json',
+          },
+        }),
+      ),
+    );
+
+    const client = new TicketBaiWsTicketBaiClient(fetchImplementation);
+
+    await expect(
+      client.createInvoice(createConfiguration(), createRequest()),
+    ).rejects.toMatchObject({
+      name: 'TicketBaiClientError',
+      kind: 'rejected',
+      message: 'TicketBaiWS ha rechazado el documento.',
+      responsePayload: JSON.stringify(payload),
+    });
+
+    expect(fetchImplementation).toHaveBeenCalledTimes(1);
   });
 });
 
