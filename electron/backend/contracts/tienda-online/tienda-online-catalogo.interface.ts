@@ -4,6 +4,7 @@ export interface TiendaOnlineCatalogoRecord {
   readonly stock: number;
   readonly priceCents: number;
   readonly discountPriceCents: number | null;
+  readonly activo: boolean;
 }
 
 /** Referencia comercial normalizada para el protocolo remoto. */
@@ -33,6 +34,8 @@ export interface TiendaOnlineCatalogoClient {
   catalogState(): Promise<unknown>;
 
   publishCatalog(revision: string, items: readonly TiendaOnlineCatalogoItem[]): Promise<unknown>;
+
+  completeCatalog(revision: string, localizadores: readonly string[]): Promise<unknown>;
 }
 
 export type TiendaOnlineCatalogoEstado =
@@ -43,7 +46,7 @@ export type TiendaOnlineCatalogoEstado =
   | 'invalid-local-data'
   | 'technical-error';
 
-export type TiendaOnlineCatalogoFase = 'state' | 'snapshot' | 'publish';
+export type TiendaOnlineCatalogoFase = 'state' | 'snapshot' | 'publish' | 'complete';
 
 export interface TiendaOnlineCatalogoResultado {
   readonly estado: TiendaOnlineCatalogoEstado;

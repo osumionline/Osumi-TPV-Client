@@ -128,6 +128,44 @@ export default class HttpTiendaOnlinePedidosClient
   }
 
   /**
+   * Consolida el listado completo de localizadores
+   * activos después de publicar todos los lotes.
+   *
+   * Admite un listado vacío, pero no referencias
+   * inválidas ni duplicadas.
+   */
+  async completeCatalog(revision: string, localizadores: readonly string[]): Promise<unknown> {
+    if (
+      revision.length !== 32 ||
+      !/^[a-f0-9]{32}$/.test(revision) ||
+      localizadores.length > 50_000
+    ) {
+      throw new Error('La consolidación del catálogo no es válida.');
+    }
+
+    const seen: Set<string> = new Set<string>();
+
+    for (const localizador of localizadores) {
+      if (
+        typeof localizador !== 'string' ||
+        localizador !== localizador.trim() ||
+        !/^[1-9][0-9]{0,15}$/.test(localizador) ||
+        !Number.isSafeInteger(Number(localizador)) ||
+        seen.has(localizador)
+      ) {
+        throw new Error('El listado de localizadores no es válido.');
+      }
+
+      seen.add(localizador);
+    }
+
+    return this.request('/tpv/catalog/complete', {
+      revision,
+      localizadores,
+    });
+  }
+
+  /**
    * Ejecuta una petición JSON autenticada.
    *
    * No registra ni incorpora el secreto a los mensajes

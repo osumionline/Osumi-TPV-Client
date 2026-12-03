@@ -323,4 +323,80 @@ describe('HttpTiendaOnlinePedidosClient', (): void => {
       ),
     ).rejects.toThrow('El lote de publicación de catálogo no es válido.');
   });
+
+  it('consolida el listado completo mediante POST autenticado', async (): Promise<void> => {
+    let capturedInput: FetchInput | null = null;
+    let capturedInit: RequestInit | undefined;
+
+    const revision: string = '1'.repeat(32);
+
+    const response = {
+      status: 'ok',
+      version: 1,
+      revision: '2'.repeat(32),
+      count: 2,
+    };
+
+    const mockFetch: typeof globalThis.fetch = async (input, init): Promise<Response> => {
+      capturedInput = input;
+      capturedInit = init;
+
+      return jsonResponse(response);
+    };
+
+    const client = new HttpTiendaOnlinePedidosClient(
+      'https://tienda.example/api/',
+      TOKEN,
+      mockFetch,
+    );
+
+    await expect(client.completeCatalog(revision, ['123', '456'])).resolves.toEqual(response);
+
+    expect(capturedInput).toBe('https://tienda.example/api/tpv/catalog/complete');
+
+    expect(capturedInit?.method).toBe('POST');
+    expect(capturedInit?.redirect).toBe('error');
+
+    expect(new Headers(capturedInit?.headers).get('Authorization')).toBe(`Bearer ${TOKEN}`);
+
+    expect(JSON.parse(String(capturedInit?.body))).toEqual({
+      revision,
+      localizadores: ['123', '456'],
+    });
+  });
+
+  it('rechaza listados inválidos antes de realizar una petición', async (): Promise<void> => {
+    const mockFetch: typeof globalThis.fetch = async (): Promise<Response> => {
+      throw new Error('No debería realizarse una petición.');
+    };
+
+    const client = new HttpTiendaOnlinePedidosClient('https://tienda.example', TOKEN, mockFetch);
+
+    const revision: string = '1'.repeat(32);
+
+    await expect(client.completeCatalog('incorrecta', ['123'])).rejects.toThrow(
+      'La consolidación del catálogo no es válida.',
+    );
+
+    const invalidLists: readonly (readonly string[])[] = [
+      ['0'],
+      ['000123'],
+      ['ABC123'],
+      ['123', '123'],
+      ['9007199254740992'],
+    ];
+
+    for (const localizadores of invalidLists) {
+      await expect(client.completeCatalog(revision, localizadores)).rejects.toThrow(
+        'El listado de localizadores no es válido.',
+      );
+    }
+
+    await expect(
+      client.completeCatalog(
+        revision,
+        Array.from({ length: 50_001 }, (_, index): string => String(index + 1)),
+      ),
+    ).rejects.toThrow('La consolidación del catálogo no es válida.');
+  });
 });

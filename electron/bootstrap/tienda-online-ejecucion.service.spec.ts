@@ -264,65 +264,88 @@ function createFixture() {
     }),
   };
 
-  const fetchImplementation = vi.fn<typeof globalThis.fetch>(async (input): Promise<Response> => {
-    const url: string = String(input);
+  const fetchImplementation = vi.fn<typeof globalThis.fetch>(
+    async (input, init): Promise<Response> => {
+      const url: string = String(input);
 
-    if (url.endsWith('/tpv/orders/pending')) {
-      events.push('pending');
+      if (url.endsWith('/tpv/orders/pending')) {
+        events.push('pending');
 
-      return new Response(JSON.stringify(createPendingResponse()), {
-        status: 200,
-      });
-    }
-
-    if (url.endsWith('/tpv/orders/ack')) {
-      events.push('ack');
-
-      return new Response(
-        JSON.stringify({
-          status: 'ok',
-          acknowledged: true,
-        }),
-        {
+        return new Response(JSON.stringify(createPendingResponse()), {
           status: 200,
-        },
-      );
-    }
+        });
+      }
 
-    if (url.endsWith('/tpv/catalog/state')) {
-      events.push('catalog-state');
+      if (url.endsWith('/tpv/orders/ack')) {
+        events.push('ack');
 
-      return new Response(
-        JSON.stringify({
-          status: 'ok',
-          version: 1,
-          revision: '1'.repeat(32),
-        }),
-        { status: 200 },
-      );
-    }
+        return new Response(
+          JSON.stringify({
+            status: 'ok',
+            acknowledged: true,
+          }),
+          {
+            status: 200,
+          },
+        );
+      }
 
-    if (url.endsWith('/tpv/catalog/update')) {
-      events.push('catalog-update');
+      if (url.endsWith('/tpv/catalog/state')) {
+        events.push('catalog-state');
 
-      return new Response(
-        JSON.stringify({
-          status: 'ok',
-          version: 1,
-          revision: '2'.repeat(32),
-          items: [
-            {
-              localizador: '123',
-              status: 'updated',
-            },
-          ],
-        }),
-        { status: 200 },
-      );
-    }
+        return new Response(
+          JSON.stringify({
+            status: 'ok',
+            version: 1,
+            revision: '1'.repeat(32),
+          }),
+          { status: 200 },
+        );
+      }
 
-    throw new Error('URL de prueba inesperada.');
-  });
+      if (url.endsWith('/tpv/catalog/update')) {
+        events.push('catalog-update');
+
+        return new Response(
+          JSON.stringify({
+            status: 'ok',
+            version: 1,
+            revision: '2'.repeat(32),
+            items: [
+              {
+                localizador: '123',
+                status: 'updated',
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+
+      if (url.endsWith('/tpv/catalog/complete')) {
+        events.push('catalog-complete');
+
+        const body = JSON.parse(String(init?.body)) as {
+          readonly revision: string;
+          readonly localizadores: readonly string[];
+        };
+
+        return new Response(
+          JSON.stringify({
+            status: 'ok',
+            version: 1,
+            revision: '3'.repeat(32),
+            count: body.localizadores.length,
+          }),
+          {
+            status: 200,
+          },
+        );
+      }
+
+      throw new Error('URL de prueba inesperada.');
+    },
+  );
 
   const service = new TiendaOnlineEjecucionService(
     {
@@ -538,6 +561,7 @@ describe('TiendaOnlineEjecucionService', (): void => {
       'ack',
       'catalog-state',
       'catalog-snapshot',
+      'catalog-complete',
     ]);
 
     expect(execution).toMatchObject({
@@ -564,7 +588,7 @@ describe('TiendaOnlineEjecucionService', (): void => {
       }),
     );
 
-    expect(fixture.fetchImplementation).toHaveBeenCalledTimes(3);
+    expect(fixture.fetchImplementation).toHaveBeenCalledTimes(4);
 
     expect(fixture.fetchImplementation).toHaveBeenNthCalledWith(
       1,
@@ -572,6 +596,21 @@ describe('TiendaOnlineEjecucionService', (): void => {
       expect.objectContaining({
         method: 'POST',
         body: JSON.stringify({ afterId: 0 }),
+        headers: expect.objectContaining({
+          Authorization: `Bearer ${TEST_SECRET}`,
+        }),
+      }),
+    );
+
+    expect(fixture.fetchImplementation).toHaveBeenNthCalledWith(
+      4,
+      `${TEST_URL}/tpv/catalog/complete`,
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({
+          revision: '1'.repeat(32),
+          localizadores: [],
+        }),
         headers: expect.objectContaining({
           Authorization: `Bearer ${TEST_SECRET}`,
         }),
@@ -623,7 +662,7 @@ describe('TiendaOnlineEjecucionService', (): void => {
       estadoFiscal: 'no_aplica',
     });
 
-    expect(fixture.fetchImplementation).toHaveBeenCalledTimes(4);
+    expect(fixture.fetchImplementation).toHaveBeenCalledTimes(5);
   });
 
   it('recupera las credenciales en cada ejecución', async (): Promise<void> => {
@@ -644,7 +683,7 @@ describe('TiendaOnlineEjecucionService', (): void => {
     expect(fixture.secretStorage.load).toHaveBeenCalledTimes(2);
 
     expect(fixture.fetchImplementation).toHaveBeenNthCalledWith(
-      4,
+      5,
       `${TEST_URL}/tpv/orders/pending`,
       expect.objectContaining({
         headers: expect.objectContaining({
@@ -653,11 +692,21 @@ describe('TiendaOnlineEjecucionService', (): void => {
       }),
     );
 
-    expect(fixture.fetchImplementation).toHaveBeenCalledTimes(6);
+    expect(fixture.fetchImplementation).toHaveBeenCalledTimes(8);
 
     expect(fixture.fetchImplementation).toHaveBeenNthCalledWith(
-      6,
+      7,
       `${TEST_URL}/tpv/catalog/state`,
+      expect.objectContaining({
+        headers: expect.objectContaining({
+          Authorization: `Bearer ${newSecret}`,
+        }),
+      }),
+    );
+
+    expect(fixture.fetchImplementation).toHaveBeenNthCalledWith(
+      8,
+      `${TEST_URL}/tpv/catalog/complete`,
       expect.objectContaining({
         headers: expect.objectContaining({
           Authorization: `Bearer ${newSecret}`,
@@ -823,6 +872,7 @@ describe('TiendaOnlineEjecucionService', (): void => {
             stock: 9,
             priceCents: 1200,
             discountPriceCents: null,
+            activo: true,
           },
         ];
       },
@@ -848,6 +898,7 @@ describe('TiendaOnlineEjecucionService', (): void => {
       'catalog-state',
       'catalog-snapshot',
       'catalog-update',
+      'catalog-complete',
     ]);
 
     expect(fixture.fetchImplementation).toHaveBeenNthCalledWith(
@@ -865,6 +916,23 @@ describe('TiendaOnlineEjecucionService', (): void => {
               discountPriceCents: null,
             },
           ],
+        }),
+        headers: expect.objectContaining({
+          Authorization: `Bearer ${TEST_SECRET}`,
+        }),
+      }),
+    );
+
+    expect(fixture.fetchImplementation).toHaveBeenCalledTimes(5);
+
+    expect(fixture.fetchImplementation).toHaveBeenNthCalledWith(
+      5,
+      `${TEST_URL}/tpv/catalog/complete`,
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({
+          revision: '2'.repeat(32),
+          localizadores: ['123'],
         }),
         headers: expect.objectContaining({
           Authorization: `Bearer ${TEST_SECRET}`,
@@ -946,5 +1014,52 @@ describe('TiendaOnlineEjecucionService', (): void => {
     });
 
     expect(fixture.catalogoRepository.readSnapshot).not.toHaveBeenCalled();
+  });
+
+  it('conserva el resultado de los pedidos cuando falla la consolidación del listado', async (): Promise<void> => {
+    const fixture = createFixture();
+
+    fixture.fetchImplementation
+      .mockResolvedValueOnce(new Response(JSON.stringify(createPendingResponse()), { status: 200 }))
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            status: 'ok',
+            acknowledged: true,
+          }),
+          { status: 200 },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            status: 'ok',
+            version: 1,
+            revision: '1'.repeat(32),
+          }),
+          { status: 200 },
+        ),
+      )
+      .mockResolvedValueOnce(new Response(null, { status: 503 }));
+
+    const execution = await fixture.service.execute();
+
+    expect(execution.result?.pedidos[0]).toMatchObject({
+      estado: 'acknowledged',
+      ventaId: 1,
+    });
+
+    expect(execution).toMatchObject({
+      outcome: 'completed',
+      catalogo: {
+        estado: 'technical-error',
+        faseError: 'complete',
+        lotes: 0,
+      },
+    });
+
+    expect(fixture.catalogoRepository.readSnapshot).toHaveBeenCalledTimes(1);
+
+    expect(fixture.fetchImplementation).toHaveBeenCalledTimes(4);
   });
 });

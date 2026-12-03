@@ -11,6 +11,7 @@ import type {
 const BATCH_SIZE: number = 100;
 const MAX_STOCK: number = 2_147_483_647;
 const MAX_PRICE_CENTS: number = 9_999_999;
+const MAX_LOCALIZADORES: number = 50_000;
 
 interface CatalogoItemResult {
   readonly localizador: string;
@@ -101,6 +102,7 @@ export class TiendaOnlineCatalogoService {
 
       const items: TiendaOnlineCatalogoItem[] = [];
       const seen: Set<string> = new Set<string>();
+      const localizadoresActivos: string[] = [];
 
       /*
        * Validamos el snapshot completo antes de enviar
@@ -115,6 +117,13 @@ export class TiendaOnlineCatalogoService {
 
         seen.add(item.localizador);
         items.push(item);
+        if (record.activo) {
+          localizadoresActivos.push(item.localizador);
+        }
+      }
+
+      if (localizadoresActivos.length > MAX_LOCALIZADORES) {
+        return finish('invalid-local-data', null, 'snapshot');
       }
 
       fase = 'publish';
@@ -151,7 +160,17 @@ export class TiendaOnlineCatalogoService {
         revision = result.revision;
       }
 
-      return finish('completed');
+      fase = 'complete';
+
+      const completion: unknown = await this.client.completeCatalog(revision, localizadoresActivos);
+
+      const completionStatus = this.parseCompletion(
+        completion,
+        revision,
+        localizadoresActivos.length,
+      );
+
+      return finish(completionStatus);
     } catch {
       /*
        * No reintentamos una petición cuyo resultado
@@ -170,6 +189,7 @@ export class TiendaOnlineCatalogoService {
    */
   private normalizeItem(record: TiendaOnlineCatalogoRecord): TiendaOnlineCatalogoItem | null {
     if (
+      typeof record.activo !== 'boolean' ||
       !Number.isSafeInteger(record.localizador) ||
       record.localizador <= 0 ||
       !Number.isSafeInteger(record.stock) ||
@@ -193,7 +213,7 @@ export class TiendaOnlineCatalogoService {
 
     return {
       localizador: String(record.localizador),
-      stock: Math.max(0, record.stock),
+      stock: record.activo ? Math.max(0, record.stock) : 0,
       priceCents: record.priceCents,
       discountPriceCents: discount,
     };
@@ -296,6 +316,46 @@ export class TiendaOnlineCatalogoService {
       revision,
       items,
     };
+  }
+
+  /**
+   * Comprueba la consolidación expresa del último
+   * listado completo de localizadores.
+   *
+   * Una respuesta incorrecta no equivale a una
+   * publicación completada.
+   */
+  private parseCompletion(
+    payload: unknown,
+    previousRevision: string,
+    expectedCount: number,
+  ): 'completed' | 'pending-orders' | 'conflict' {
+    if (!this.isRecord(payload) || payload['version'] !== 1) {
+      throw new Error('La respuesta de consolidación del catálogo no es válida.');
+    }
+
+    const status: unknown = payload['status'];
+    const revision: unknown = payload['revision'];
+    const count: unknown = payload['count'];
+
+    if (status === 'pending-orders' || status === 'conflict') {
+      if (revision !== null || count !== 0) {
+        throw new Error('La respuesta de conflicto de consolidación no es coherente.');
+      }
+
+      return status;
+    }
+
+    if (
+      status !== 'ok' ||
+      !this.isRevision(revision) ||
+      revision === previousRevision ||
+      count !== expectedCount
+    ) {
+      throw new Error('La confirmación del listado de localizadores no es válida.');
+    }
+
+    return 'completed';
   }
 
   /** Comprueba el formato de una revisión remota. */

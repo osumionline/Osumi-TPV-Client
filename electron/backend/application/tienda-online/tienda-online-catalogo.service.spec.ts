@@ -12,6 +12,7 @@ const R1: string = '1'.repeat(32);
 const R2: string = '2'.repeat(32);
 const R3: string = '3'.repeat(32);
 const R4: string = '4'.repeat(32);
+const R5: string = '5'.repeat(32);
 
 /** Construye un artículo del snapshot local. */
 function createRecord(
@@ -23,6 +24,7 @@ function createRecord(
     stock: 10,
     priceCents: 1295,
     discountPriceCents: null,
+    activo: true,
     ...overrides,
   };
 }
@@ -56,6 +58,15 @@ function createFixture(records: readonly TiendaOnlineCatalogoRecord[] = []) {
     publishCatalog: vi.fn(
       async (revision: string, items: readonly TiendaOnlineCatalogoItem[]): Promise<unknown> =>
         createPublished(revision === R1 ? R2 : R3, items),
+    ),
+
+    completeCatalog: vi.fn(
+      async (_revision: string, localizadores: readonly string[]): Promise<unknown> => ({
+        status: 'ok',
+        version: 1,
+        revision: R5,
+        count: localizadores.length,
+      }),
     ),
   };
 
@@ -121,6 +132,8 @@ describe('TiendaOnlineCatalogoService', (): void => {
     expect(fixture.repository.readSnapshot).not.toHaveBeenCalled();
 
     expect(fixture.client.publishCatalog).not.toHaveBeenCalled();
+
+    expect(fixture.client.completeCatalog).not.toHaveBeenCalled();
   });
 
   it('no publica lotes vacíos', async (): Promise<void> => {
@@ -131,6 +144,7 @@ describe('TiendaOnlineCatalogoService', (): void => {
     );
 
     expect(fixture.client.publishCatalog).not.toHaveBeenCalled();
+    expect(fixture.client.completeCatalog).toHaveBeenCalledExactlyOnceWith(R1, []);
   });
 
   it('normaliza el stock negativo y conserva los precios en céntimos', async (): Promise<void> => {
@@ -196,6 +210,11 @@ describe('TiendaOnlineCatalogoService', (): void => {
     expect(calls.map(([revision]) => revision)).toEqual([R1, R2, R3]);
 
     expect(calls.map(([, items]) => items.length)).toEqual([100, 100, 5]);
+
+    expect(fixture.client.completeCatalog).toHaveBeenCalledExactlyOnceWith(
+      R4,
+      Array.from({ length: 205 }, (_, index): string => String(index + 1)),
+    );
   });
 
   it.each(['conflict', 'pending-orders'] as const)(
@@ -225,6 +244,8 @@ describe('TiendaOnlineCatalogoService', (): void => {
       });
 
       expect(fixture.client.publishCatalog).toHaveBeenCalledTimes(2);
+
+      expect(fixture.client.completeCatalog).not.toHaveBeenCalled();
     },
   );
 
@@ -313,6 +334,8 @@ describe('TiendaOnlineCatalogoService', (): void => {
     });
 
     expect(fixture.client.publishCatalog).not.toHaveBeenCalled();
+
+    expect(fixture.client.completeCatalog).not.toHaveBeenCalled();
   });
 
   it('rechaza localizadores duplicados en el snapshot', async (): Promise<void> => {
@@ -404,5 +427,188 @@ describe('TiendaOnlineCatalogoService', (): void => {
       lotes: 0,
       actualizados: 0,
     });
+
+    expect(fixture.client.completeCatalog).not.toHaveBeenCalled();
+  });
+
+  it('consolida solamente los localizadores de artículos activos', async (): Promise<void> => {
+    const fixture = createFixture([
+      createRecord(123, {
+        stock: 8,
+      }),
+      createRecord(456, {
+        stock: 0,
+      }),
+      createRecord(789, {
+        stock: 12,
+        activo: false,
+      }),
+      createRecord(999, {
+        stock: -2,
+      }),
+    ]);
+
+    await expect(fixture.service.runOnce()).resolves.toMatchObject({
+      estado: 'completed',
+      lotes: 1,
+      actualizados: 4,
+    });
+
+    expect(fixture.client.publishCatalog).toHaveBeenCalledExactlyOnceWith(R1, [
+      {
+        localizador: '123',
+        stock: 8,
+        priceCents: 1295,
+        discountPriceCents: null,
+      },
+      {
+        localizador: '456',
+        stock: 0,
+        priceCents: 1295,
+        discountPriceCents: null,
+      },
+      {
+        localizador: '789',
+        stock: 0,
+        priceCents: 1295,
+        discountPriceCents: null,
+      },
+      {
+        localizador: '999',
+        stock: 0,
+        priceCents: 1295,
+        discountPriceCents: null,
+      },
+    ]);
+
+    expect(fixture.client.completeCatalog).toHaveBeenCalledExactlyOnceWith(R2, [
+      '123',
+      '456',
+      '999',
+    ]);
+  });
+
+  it.each(['conflict', 'pending-orders'] as const)(
+    'conserva los lotes confirmados cuando la consolidación devuelve %s',
+    async (status): Promise<void> => {
+      const fixture = createFixture([createRecord(123)]);
+
+      fixture.client.completeCatalog.mockResolvedValueOnce({
+        status,
+        version: 1,
+        revision: null,
+        count: 0,
+      });
+
+      await expect(fixture.service.runOnce()).resolves.toMatchObject({
+        estado: status,
+        lotes: 1,
+        actualizados: 1,
+        faseError: null,
+      });
+
+      expect(fixture.client.completeCatalog).toHaveBeenCalledExactlyOnceWith(R2, ['123']);
+    },
+  );
+
+  it('reconstruye el listado desde SQLite tras una consolidación fallida', async (): Promise<void> => {
+    const fixture = createFixture([createRecord(123)]);
+
+    fixture.client.completeCatalog.mockRejectedValueOnce(new Error('Respuesta perdida.'));
+
+    await expect(fixture.service.runOnce()).resolves.toMatchObject({
+      estado: 'technical-error',
+      faseError: 'complete',
+      lotes: 1,
+      actualizados: 1,
+    });
+
+    fixture.client.catalogState.mockResolvedValueOnce({
+      status: 'ok',
+      version: 1,
+      revision: R3,
+    });
+
+    fixture.repository.readSnapshot.mockResolvedValueOnce([createRecord(456)]);
+
+    fixture.client.publishCatalog.mockImplementationOnce(
+      async (_revision, items): Promise<unknown> => createPublished(R4, items),
+    );
+
+    await expect(fixture.service.runOnce()).resolves.toMatchObject({
+      estado: 'completed',
+      lotes: 1,
+      actualizados: 1,
+    });
+
+    expect(fixture.client.completeCatalog).toHaveBeenNthCalledWith(1, R2, ['123']);
+
+    expect(fixture.client.completeCatalog).toHaveBeenNthCalledWith(2, R4, ['456']);
+
+    expect(fixture.repository.readSnapshot).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    {
+      status: 'ok',
+      version: 1,
+      revision: R2,
+      count: 1,
+    },
+    {
+      status: 'ok',
+      version: 1,
+      revision: R5,
+      count: 0,
+    },
+    {
+      status: 'ok',
+      version: 2,
+      revision: R5,
+      count: 1,
+    },
+    {
+      status: 'conflict',
+      version: 1,
+      revision: R5,
+      count: 0,
+    },
+    {
+      status: 'pending-orders',
+      version: 1,
+      revision: null,
+      count: 1,
+    },
+    null,
+  ])('rechaza una confirmación de listado incompatible: %j', async (payload): Promise<void> => {
+    const fixture = createFixture([createRecord(123)]);
+
+    fixture.client.completeCatalog.mockResolvedValueOnce(payload);
+
+    await expect(fixture.service.runOnce()).resolves.toMatchObject({
+      estado: 'technical-error',
+      faseError: 'complete',
+      lotes: 1,
+      actualizados: 1,
+    });
+  });
+
+  it('rechaza un listado excesivamente grande antes de publicar existencias', async (): Promise<void> => {
+    const fixture = createFixture(
+      Array.from({ length: 50_001 }, (_, index): TiendaOnlineCatalogoRecord =>
+        createRecord(index + 1),
+      ),
+    );
+
+    await expect(fixture.service.runOnce()).resolves.toMatchObject({
+      estado: 'invalid-local-data',
+      faseError: 'snapshot',
+      lotes: 0,
+      actualizados: 0,
+    });
+
+    expect(fixture.client.publishCatalog).not.toHaveBeenCalled();
+
+    expect(fixture.client.completeCatalog).not.toHaveBeenCalled();
   });
 });

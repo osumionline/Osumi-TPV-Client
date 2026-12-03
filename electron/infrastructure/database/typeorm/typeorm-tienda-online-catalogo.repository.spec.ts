@@ -93,18 +93,21 @@ describe('TypeOrmTiendaOnlineCatalogoRepository', (): void => {
           stock: 7,
           priceCents: 1295,
           discountPriceCents: 995,
+          activo: true,
         },
         {
           localizador: 456,
           stock: 0,
           priceCents: 550,
           discountPriceCents: null,
+          activo: false,
         },
         {
           localizador: 789,
           stock: -3,
           priceCents: 795,
           discountPriceCents: null,
+          activo: true,
         },
       ]);
 
