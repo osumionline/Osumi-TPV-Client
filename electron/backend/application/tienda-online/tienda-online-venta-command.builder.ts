@@ -151,7 +151,7 @@ export class TiendaOnlineVentaCommandBuilder {
 
     const tipoPago: TipoPagoRecord | undefined = matching[0];
 
-    if (matching.length !== 1 || tipoPago === undefined || !tipoPago.fisico) {
+    if (matching.length !== 1 || tipoPago === undefined) {
       throw new Error(`El tipo de pago local "${slug}" no está disponible para guardar la venta.`);
     }
 

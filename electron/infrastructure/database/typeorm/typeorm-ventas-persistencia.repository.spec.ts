@@ -1490,6 +1490,177 @@ describe('TypeOrmVentasPersistenciaRepository', (): void => {
     });
   });
 
+  it.each([
+    {
+      description: 'admite un pago web en una venta online',
+      online: true,
+      activo: 1,
+      accepted: true,
+    },
+    {
+      description: 'rechaza un pago web en una venta presencial',
+      online: false,
+      activo: 1,
+      accepted: false,
+    },
+    {
+      description: 'rechaza un pago web inactivo en una venta online',
+      online: true,
+      activo: 0,
+      accepted: false,
+    },
+  ])('$description', async ({ online, activo, accepted }): Promise<void> => {
+    const dataSource: DataSource = await requireDatabase().connect();
+
+    await dataSource.query(`
+      INSERT INTO empleado (
+        public_id,
+        nombre,
+        password_hash,
+        password_algorithm,
+        color,
+        sistema
+      )
+      VALUES (
+        'empleado-online-test',
+        'Tienda online',
+        'hash-test',
+        'scrypt',
+        '808080',
+        1
+      )
+    `);
+
+    await dataSource.query(
+      `
+        INSERT INTO tipo_pago (
+          public_id,
+          nombre,
+          slug,
+          afecta_caja,
+          orden,
+          fisico,
+          activo
+        )
+        VALUES (
+          'tipo-pago-visa-web',
+          'VISA (web)',
+          'visa-web',
+          0,
+          3,
+          0,
+          ?
+        )
+      `,
+      [activo],
+    );
+
+    const repository = new TypeOrmVentasPersistenciaRepository(requireDatabase());
+
+    const base: GuardarVentaCommand = createNormalSaleCommand('venta-web-test');
+
+    const pagos = [
+      {
+        tipoPagoPublicId: 'tipo-pago-visa-web',
+        importeCents: base.totalCents,
+        entregadoCents: null,
+        cambioCents: 0,
+      },
+    ];
+
+    const command: GuardarVentaOnlineRecordCommand = {
+      publicId: base.publicId,
+      referenciaExterna: 'pedido-web-test',
+      pagadaAt: '2026-10-20T10:30:00.000Z',
+      totalCents: base.totalCents,
+      lineas: [...base.lineas],
+      pagos,
+    };
+
+    const execution: Promise<VentaPersistidaRecord> = online
+      ? repository.saveOnline(command)
+      : repository.save({
+          ...base,
+          pagos,
+        });
+
+    if (accepted) {
+      const result: VentaPersistidaRecord = await execution;
+
+      expect(result.totalCents).toBe(2_200);
+
+      expect(
+        await dataSource.query(
+          `
+            SELECT
+              v.origen,
+              v.id_caja,
+              tp.slug,
+              tp.fisico,
+              vp.importe_cents
+            FROM venta_pago vp
+            INNER JOIN venta v
+              ON v.id = vp.id_venta
+            INNER JOIN tipo_pago tp
+              ON tp.id = vp.id_tipo_pago
+            WHERE v.public_id = ?
+          `,
+          [base.publicId],
+        ),
+      ).toEqual([
+        {
+          origen: 'online',
+          id_caja: null,
+          slug: 'visa-web',
+          fisico: 0,
+          importe_cents: 2_200,
+        },
+      ]);
+
+      expect(await countRows(dataSource, 'venta')).toBe(1);
+
+      expect(await countRows(dataSource, 'venta_pago')).toBe(1);
+    } else {
+      await expect(execution).rejects.toThrow(
+        'Uno de los tipos de pago seleccionados ya no está disponible.',
+      );
+
+      expect(await countRows(dataSource, 'venta')).toBe(0);
+
+      expect(await countRows(dataSource, 'venta_pago')).toBe(0);
+
+      expect(await countRows(dataSource, 'historico_articulo')).toBe(0);
+
+      const stock: StockRow = await queryOne<StockRow>(
+        dataSource,
+        'SELECT stock FROM articulo WHERE public_id = ?',
+        ['articulo-1'],
+      );
+
+      expect(stock.stock).toBe(20);
+    }
+
+    const caja: CajaRow = await queryOne<CajaRow>(
+      dataSource,
+      `
+        SELECT
+          ventas_cents,
+          beneficios_cents,
+          descuentos_cents,
+          importe_cierre_teorico_cents
+        FROM caja
+        WHERE public_id = 'caja-1'
+      `,
+    );
+
+    expect(caja).toEqual({
+      ventas_cents: 0,
+      beneficios_cents: 0,
+      descuentos_cents: 0,
+      importe_cierre_teorico_cents: 0,
+    });
+  });
+
   it('no duplica una venta online al importar dos veces el mismo pedido', async (): Promise<void> => {
     const dataSource: DataSource = await requireDatabase().connect();
 

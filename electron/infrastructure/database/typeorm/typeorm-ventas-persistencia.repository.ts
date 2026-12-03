@@ -341,6 +341,7 @@ export default class TypeOrmVentasPersistenciaRepository implements VentasPersis
         const tiposPago: ReadonlyMap<string, TipoPagoDatabaseRow> = await this.resolveTiposPago(
           queryRunner,
           recordCommand,
+          false,
         );
 
         /*
@@ -672,9 +673,18 @@ export default class TypeOrmVentasPersistenciaRepository implements VentasPersis
     return reservas;
   }
 
+  /**
+   * Resuelve los tipos de pago activos asociados
+   * a una venta.
+   *
+   * Las ventas presenciales requieren tipos de pago
+   * habilitados para tienda física. Las ventas online
+   * pueden utilizar también tipos exclusivos de web.
+   */
   private async resolveTiposPago(
     queryRunner: QueryRunner,
     command: GuardarVentaRecordCommand,
+    requirePhysical: boolean = true,
   ): Promise<ReadonlyMap<string, TipoPagoDatabaseRow>> {
     const tiposPago: Map<string, TipoPagoDatabaseRow> = new Map<string, TipoPagoDatabaseRow>();
 
@@ -698,7 +708,7 @@ export default class TypeOrmVentasPersistenciaRepository implements VentasPersis
 
       const tipoPago: TipoPagoDatabaseRow | undefined = rows[0];
 
-      if (tipoPago === undefined || tipoPago.fisico !== 1) {
+      if (tipoPago === undefined || (requirePhysical && tipoPago.fisico !== 1)) {
         throw new Error('Uno de los tipos de pago seleccionados ya no está disponible.');
       }
 

@@ -30,6 +30,16 @@ const tiposPago: readonly TipoPagoRecord[] = [
     orden: 0,
     fisico: true,
   },
+  {
+    id: 3,
+    publicId: 'tipo-pago-visa-web',
+    nombre: 'VISA (web)',
+    slug: 'visa-web',
+    fotoRelativePath: null,
+    afectaCaja: false,
+    orden: 2,
+    fisico: false,
+  },
 ];
 
 /** Repositorio de pago controlado, sin acceso a SQLite. */
@@ -247,5 +257,22 @@ describe('TiendaOnlineVentaCommandBuilder', (): void => {
         zonaHoraria: 'Zona/Desconocida',
       }).build(createPrepared()),
     ).rejects.toThrow('La zona horaria de la tienda online no es válida.');
+  });
+
+  it('admite métodos de pago exclusivos de tienda online', async (): Promise<void> => {
+    const command = await createBuilder({
+      metodosPago: {
+        cards: 'visa-web',
+      },
+    }).build(createPrepared());
+
+    expect(command.pagos).toEqual([
+      {
+        tipoPagoPublicId: 'tipo-pago-visa-web',
+        importeCents: 1_000,
+        entregadoCents: null,
+        cambioCents: 0,
+      },
+    ]);
   });
 });
